@@ -586,6 +586,16 @@ bool AddrManImpl::AddSingle(const CAddress& addr, const CNetAddr& source, std::c
             if (infoExisting.IsTerrible() || (infoExisting.nRefCount > 1 && pinfo->nRefCount == 0)) {
                 // Overwrite the existing new table entry.
                 fInsert = true;
+            } else if (pinfo->nRefCount == 0 &&
+                       // The address to be added is already included in the count of its network.
+                       Size_(pinfo->GetNetwork(), /*in_new=*/true) <= ADDRMAN_UNDERREPRESENTED_NET &&
+                       Size_(infoExisting.GetNetwork(), /*in_new=*/true) > ADDRMAN_WELL_REPRESENTED_NET) {
+                // Also overwrite if the address is not in the new table yet and is
+                // from a network with few entries there, while the existing one
+                // is from a network with many. Otherwise, addresses from a network
+                // that was added late could be kept out of an already populated
+                // new table for a long time.
+                fInsert = true;
             }
         }
         if (fInsert) {

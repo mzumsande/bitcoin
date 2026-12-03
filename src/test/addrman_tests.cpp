@@ -1183,6 +1183,74 @@ BOOST_AUTO_TEST_CASE(addrman_tried_network_diversity)
     }
 }
 
+BOOST_AUTO_TEST_CASE(addrman_new_network_diversity)
+{
+    // Use the same source for all addresses, so that they compete for the same
+    // 64 buckets of the new table, and collisions are frequent.
+    const CNetAddr source{ResolveIP("252.2.2.2")};
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const auto now{Now<NodeSeconds>()};
+
+    // Try to add `count` IPv4 addresses, spread over 256 /16s, to the new table.
+    // Some of them will not be added because they collide with others.
+    const auto fill_ipv4 = [&](AddrMan& addrman, int count) {
+        for (int i = 0; i < count; ++i) {
+            const CService addr{ResolveService(strprintf("250.%d.%d.1", i % 256, i / 256))};
+            addrman.Add({CAddress(addr, NODE_NONE, now)}, source);
+        }
+    };
+
+    {
+        // IPv4 is well represented: I2P addresses overwrite colliding IPv4
+        // entries, until I2P has enough entries of its own.
+        auto addrman = std::make_unique<AddrMan>(EMPTY_NETGROUPMAN, DETERMINISTIC, GetCheckRatio(m_node));
+        fill_ipv4(*addrman, 8000);
+        const size_t ipv4_new{addrman->Size(NET_IPV4, /*in_new=*/true)};
+        BOOST_REQUIRE_GT(ipv4_new, ADDRMAN_WELL_REPRESENTED_NET);
+
+        // Only the rare collisions with other I2P addresses can make Add() fail.
+        size_t failed{0};
+        while (addrman->Size(NET_I2P, /*in_new=*/true) < ADDRMAN_UNDERREPRESENTED_NET) {
+            if (!addrman->Add({CAddress(RandomI2PService(rng), NODE_NONE, now)}, source)) ++failed;
+        }
+        BOOST_CHECK_LE(failed, 5U);
+        // Some IPv4 addresses were overwritten.
+        BOOST_CHECK_LT(addrman->Size(NET_IPV4, /*in_new=*/true), ipv4_new);
+
+        // Now that I2P has enough entries, colliding I2P addresses are no longer added.
+        const size_t ipv4_new_after{addrman->Size(NET_IPV4, /*in_new=*/true)};
+        bool collision{false};
+        for (int i = 0; i < 200 && !collision; ++i) {
+            collision = !addrman->Add({CAddress(RandomI2PService(rng), NODE_NONE, now)}, source);
+        }
+        BOOST_CHECK(collision);
+        BOOST_CHECK_EQUAL(addrman->Size(NET_IPV4, /*in_new=*/true), ipv4_new_after);
+    }
+
+    {
+        // IPv4 is not well represented: I2P addresses can't overwrite IPv4 entries.
+        auto addrman = std::make_unique<AddrMan>(EMPTY_NETGROUPMAN, DETERMINISTIC, GetCheckRatio(m_node));
+        fill_ipv4(*addrman, ADDRMAN_WELL_REPRESENTED_NET);
+        const size_t ipv4_new{addrman->Size(NET_IPV4, /*in_new=*/true)};
+        BOOST_REQUIRE_LE(ipv4_new, ADDRMAN_WELL_REPRESENTED_NET);
+
+        // Don't let I2P entries accumulate, so that I2P stays underrepresented.
+        bool collision{false};
+        for (int i = 0; i < 2000 && !collision; ++i) {
+            auto addrman_copy = std::make_unique<AddrMan>(EMPTY_NETGROUPMAN, DETERMINISTIC, GetCheckRatio(m_node));
+            DataStream stream{};
+            stream << *addrman;
+            stream >> *addrman_copy;
+            if (!addrman_copy->Add({CAddress(RandomI2PService(rng), NODE_NONE, now)}, source)) {
+                collision = true;
+                BOOST_CHECK_EQUAL(addrman_copy->Size(NET_IPV4, /*in_new=*/true), ipv4_new);
+                BOOST_CHECK_EQUAL(addrman_copy->Size(NET_I2P, /*in_new=*/true), 0U);
+            }
+        }
+        BOOST_CHECK(collision);
+    }
+}
+
 static auto AddrmanToStream(const AddrMan& addrman)
 {
     DataStream ssPeersIn{};
