@@ -1103,6 +1103,86 @@ BOOST_AUTO_TEST_CASE(addrman_evictionworks)
     BOOST_CHECK(!addr_pos36.tried);
 }
 
+static CService RandomI2PService(FastRandomContext& rng)
+{
+    CService addr;
+    BOOST_REQUIRE(addr.SetSpecial(EncodeBase32(rng.randbytes(32), /*pad=*/false) + ".b32.i2p"));
+    return addr;
+}
+
+BOOST_AUTO_TEST_CASE(addrman_tried_network_diversity)
+{
+    const CNetAddr source{ResolveIP("252.2.2.2")};
+    FastRandomContext rng{/*fDeterministic=*/true};
+
+    // Try to move `count` IPv4 addresses from different /16s to the tried table.
+    // Some of them will stay in the new table because they collide with others.
+    const auto fill_ipv4 = [&](AddrMan& addrman, int count) {
+        for (int i = 0; i < count; ++i) {
+            const CService addr{ResolveService(strprintf("250.%d.%d.1", 1 + i / 256, i % 256))};
+            if (addrman.Add({CAddress(addr, NODE_NONE)}, /*source=*/addr)) addrman.Good(addr);
+        }
+        // Drop the pending collisions (the existing entries were just successfully connected to).
+        addrman.ResolveCollisions();
+        BOOST_REQUIRE(!addrman.SelectTriedCollision().first.IsValid());
+    };
+
+    {
+        // IPv4 is well represented: I2P addresses evict colliding IPv4 entries
+        // without testing them, until I2P has enough entries of its own.
+        auto addrman = std::make_unique<AddrMan>(EMPTY_NETGROUPMAN, DETERMINISTIC, GetCheckRatio(m_node));
+        fill_ipv4(*addrman, 3000);
+        const size_t ipv4_tried{addrman->Size(NET_IPV4, /*in_new=*/false)};
+        BOOST_REQUIRE_GT(ipv4_tried, ADDRMAN_WELL_REPRESENTED_NET);
+
+        while (addrman->Size(NET_I2P, /*in_new=*/false) < ADDRMAN_UNDERREPRESENTED_NET) {
+            const CService addr{RandomI2PService(rng)};
+            if (!addrman->Add({CAddress(addr, NODE_NONE)}, source)) continue;
+            BOOST_CHECK(addrman->Good(addr));
+        }
+        BOOST_CHECK_EQUAL(addrman->Size(NET_I2P, /*in_new=*/false), ADDRMAN_UNDERREPRESENTED_NET);
+        BOOST_CHECK(!addrman->SelectTriedCollision().first.IsValid());
+        // Some IPv4 addresses were evicted from the tried table.
+        BOOST_CHECK_LT(addrman->Size(NET_IPV4, /*in_new=*/false), ipv4_tried);
+
+        // Now that I2P has enough entries, collisions go through test-before-evict again.
+        bool collision{false};
+        for (int i = 0; i < 200 && !collision; ++i) {
+            const CService addr{RandomI2PService(rng)};
+            if (!addrman->Add({CAddress(addr, NODE_NONE)}, source)) continue;
+            collision = !addrman->Good(addr);
+        }
+        BOOST_CHECK(collision);
+        BOOST_CHECK(addrman->SelectTriedCollision().first.IsIPv4());
+    }
+
+    {
+        // IPv4 is not well represented: I2P addresses can't evict IPv4 entries without testing.
+        auto addrman = std::make_unique<AddrMan>(EMPTY_NETGROUPMAN, DETERMINISTIC, GetCheckRatio(m_node));
+        fill_ipv4(*addrman, ADDRMAN_WELL_REPRESENTED_NET);
+        const size_t ipv4_tried{addrman->Size(NET_IPV4, /*in_new=*/false)};
+        BOOST_REQUIRE_LE(ipv4_tried, ADDRMAN_WELL_REPRESENTED_NET);
+
+        // Don't let I2P entries accumulate in tried, so that I2P stays underrepresented.
+        bool collision{false};
+        for (int i = 0; i < 2000 && !collision; ++i) {
+            auto addrman_copy = std::make_unique<AddrMan>(EMPTY_NETGROUPMAN, DETERMINISTIC, GetCheckRatio(m_node));
+            DataStream stream{};
+            stream << *addrman;
+            stream >> *addrman_copy;
+            const CService addr{RandomI2PService(rng)};
+            if (!addrman_copy->Add({CAddress(addr, NODE_NONE)}, source)) continue;
+            if (!addrman_copy->Good(addr)) {
+                collision = true;
+                BOOST_CHECK(addrman_copy->SelectTriedCollision().first.IsIPv4());
+                BOOST_CHECK_EQUAL(addrman_copy->Size(NET_IPV4, /*in_new=*/false), ipv4_tried);
+                BOOST_CHECK_EQUAL(addrman_copy->Size(NET_I2P, /*in_new=*/false), 0U);
+            }
+        }
+        BOOST_CHECK(collision);
+    }
+}
+
 static auto AddrmanToStream(const AddrMan& addrman)
 {
     DataStream ssPeersIn{};

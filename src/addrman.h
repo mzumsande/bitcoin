@@ -43,6 +43,12 @@ inline constexpr auto ADDRMAN_REPLACEMENT{4h};
 inline constexpr size_t ADDRMAN_SET_TRIED_COLLISION_SIZE{10};
 /** The maximum time we'll spend trying to resolve a tried table collision */
 inline constexpr auto ADDRMAN_TEST_WINDOW{40min};
+/** A network with fewer than this many entries in a table is underrepresented there:
+ *  Its addresses replace colliding entries of well-represented networks right away
+ *  (in the tried table, this means skipping test-before-evict). */
+inline constexpr size_t ADDRMAN_UNDERREPRESENTED_NET{64};
+/** A network with more than this many entries in a table is well represented there. */
+inline constexpr size_t ADDRMAN_WELL_REPRESENTED_NET{256};
 
 class InvalidAddrManVersionError : public std::ios_base::failure
 {

@@ -638,14 +638,30 @@ bool AddrManImpl::Good_(const CService& addr, bool test_before_evict, NodeSecond
     int tried_bucket_pos = info.GetBucketPosition(nKey, false, tried_bucket);
 
     // Will moving this address into tried evict another entry?
-    if (test_before_evict && (vvTried[tried_bucket][tried_bucket_pos] != -1)) {
+    const nid_type id_old{vvTried[tried_bucket][tried_bucket_pos]};
+    if (test_before_evict && id_old != -1) {
+        // Skip test-before-evict if the new address is from a network with few
+        // tried entries and the existing one is from a network with many.
+        // Otherwise, addresses from a network that was added late could be
+        // kept out of an already populated tried table for a long time.
+        // Since each network can only gain a small, fixed number of entries
+        // this way, this doesn't meaningfully weaken test-before-evict.
+        const auto it_old{mapInfo.find(id_old)};
+        if (it_old != mapInfo.end() &&
+            Size_(info.GetNetwork(), /*in_new=*/false) < ADDRMAN_UNDERREPRESENTED_NET &&
+            Size_(it_old->second.GetNetwork(), /*in_new=*/false) > ADDRMAN_WELL_REPRESENTED_NET) {
+            LogDebug(BCLog::ADDRMAN, "Replacing %s with %s in tried table without testing, to improve network diversity\n",
+                     it_old->second.ToStringAddrPort(), addr.ToStringAddrPort());
+            m_tried_collisions.erase(nId);
+            MakeTried(info, nId);
+            return true;
+        }
         if (m_tried_collisions.size() < ADDRMAN_SET_TRIED_COLLISION_SIZE) {
             m_tried_collisions.insert(nId);
         }
         // Output the entry we'd be colliding with, for debugging purposes
-        auto colliding_entry = mapInfo.find(vvTried[tried_bucket][tried_bucket_pos]);
         LogDebug(BCLog::ADDRMAN, "Collision with %s while attempting to move %s to tried table. Collisions=%d",
-                 colliding_entry != mapInfo.end() ? colliding_entry->second.ToStringAddrPort() : "<unknown-addr>",
+                 it_old != mapInfo.end() ? it_old->second.ToStringAddrPort() : "<unknown-addr>",
                  addr.ToStringAddrPort(),
                  m_tried_collisions.size());
         return false;
